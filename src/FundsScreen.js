@@ -19,24 +19,40 @@ import { theme } from "./theme";
 import Typography from "./components/Typography";
 import { useFocusEffect } from '@react-navigation/native';
 import api from './api';
+import useAutoRefresh from "./hooks/useAutoRefresh";
 
 export default function FundsScreen({ navigation, user }) {
   const [liveBalance, setLiveBalance] = useState(user?.balance || "0");
 
-  useFocusEffect(
-    useCallback(() => {
-      const fetchFreshBalance = async () => {
-        try {
-          const response = await api.get('/auth/me'); 
-          setLiveBalance(response.data.wallet_balance);
-        } catch (error) {
-          console.log("Failed to refresh balance in Funds:", error);
-        }
-      };
+  // useFocusEffect(
+  //   useCallback(() => {
+  //     const fetchFreshBalance = async () => {
+  //       try {
+  //         const response = await api.get('/auth/me'); 
+  //         setLiveBalance(response.data.wallet_balance);
+  //       } catch (error) {
+  //         console.log("Failed to refresh balance in Funds:", error);
+  //       }
+  //     };
 
-      fetchFreshBalance();
-    }, [])
-  );
+  //     fetchFreshBalance();
+  //   }, [])
+  // );
+
+  // useAutoRefresh(loadDashboardData, 20000);
+
+  const fetchLiveBalance = useCallback(async () => {
+  try {
+    const response = await api.get("/auth/me");
+    if (response.data?.wallet_balance !== undefined) {
+      setLiveBalance(response.data.wallet_balance);
+    }
+  } catch (error) {
+    console.log("Failed to refresh balance:", error);
+  }
+}, []);
+
+useAutoRefresh(fetchLiveBalance, 20000);
 
   // Function to trigger the WhatsApp Alert
   const handleManualFund = async (actionType) => {

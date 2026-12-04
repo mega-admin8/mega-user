@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from "react";
+// DashboardScreen.js
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   View,
   FlatList,
@@ -7,22 +8,23 @@ import {
   ActivityIndicator,
   StatusBar,
   RefreshControl,
+  Alert,
 } from "react-native";
 import {
   Menu,
-  Bell,
   Wallet,
   Clock,
   PlayCircle,
   Lock,
+  RefreshCw,
 } from "lucide-react-native";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import api from "./api";
 import { theme } from "./theme";
 import Typography from "./components/Typography";
 import GaliDesawarEntryCard from "./GaliDesawarEntryCard";
+import useAutoRefresh from "./hooks/useAutoRefresh";
 
-// Helper to calculate status based on current time
 const calculateMarketStatus = (openTimeStr, closeTimeStr, isActive) => {
   if (isActive === false) return "Paused";
   if (!openTimeStr || !closeTimeStr) return "Closed";
@@ -48,19 +50,13 @@ const calculateMarketStatus = (openTimeStr, closeTimeStr, isActive) => {
   }
 };
 
-// Helper to convert 24-hour time string ("22:40:00") to 12-hour format ("10:40 PM")
 const formatTo12Hour = (timeStr) => {
   if (!timeStr) return null;
-
   const [hourStr, minuteStr] = timeStr.split(":");
   let hours = parseInt(hourStr, 10);
   const ampm = hours >= 12 ? "PM" : "AM";
-
-  hours = hours % 12;
-  hours = hours ? hours : 12;
-
+  hours = hours % 12 || 12;
   const formattedHours = hours < 10 ? `0${hours}` : hours;
-
   return `${formattedHours}:${minuteStr} ${ampm}`;
 };
 
@@ -69,44 +65,74 @@ export default function DashboardScreen({ user }) {
   const [markets, setMarkets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [fetchError, setFetchError] = useState(null);
   const [liveBalance, setLiveBalance] = useState(user?.balance || "0");
+  const [, setTimeTick] = useState(0); // Forces status badges to update every minute
 
-  const fetchFreshBalance = async () => {
-    try {
-      const response = await api.get("/auth/me");
-      if (response.data?.wallet_balance !== undefined) {
-        setLiveBalance(response.data.wallet_balance);
-      }
-    } catch (error) {
-      console.log("Failed to silent-refresh balance");
-    }
-  };
-
-  const fetchMarkets = async () => {
-    try {
-      const response = await api.get("/markets");
-      setMarkets(response.data);
-    } catch (error) {
-      console.error("Failed to fetch markets", error);
-    }
-  };
-
-  useFocusEffect(
-    useCallback(() => {
-      fetchFreshBalance();
-    }, [])
-  );
+  const isFetchingRef = useRef(false);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
-    fetchMarkets().finally(() => setLoading(false));
+    if (user?.balance !== undefined) {
+      setLiveBalance(user.balance);
+    }
+  }, [user?.balance]);
+
+  // Keep Open / Upcoming / Closed badges live while user stays on screen
+  useEffect(() => {
+    const timer = setInterval(() => setTimeTick((t) => t + 1), 60000);
+    return () => clearInterval(timer);
   }, []);
 
-  // Pull-to-refresh handler
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await Promise.all([fetchMarkets(), fetchFreshBalance()]);
-    setRefreshing(false);
+  const loadDashboardData = useCallback(async ({ isPullRefresh = false } = {}) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+
+    if (isPullRefresh) {
+      setRefreshing(true);
+    } else if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
+
+    try {
+      const [marketsRes, meRes] = await Promise.allSettled([
+        api.get("/markets"),
+        api.get("/auth/me"),
+      ]);
+
+      if (marketsRes.status === "fulfilled" && Array.isArray(marketsRes.value.data)) {
+        setMarkets(marketsRes.value.data);
+        setFetchError(null);
+      } else {
+        setFetchError("Could not refresh markets. Pull down or tap Retry.");
+      }
+
+      if (
+        meRes.status === "fulfilled" &&
+        meRes.value.data?.wallet_balance !== undefined
+      ) {
+        setLiveBalance(meRes.value.data.wallet_balance);
+      }
+    } finally {
+      hasLoadedOnceRef.current = true;
+      isFetchingRef.current = false;
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
+
+  // Automatically refresh BOTH markets & balance whenever user navigates back here
+  // useFocusEffect(
+  //   useCallback(() => {
+  //     loadDashboardData();
+  //   }, [loadDashboardData])
+  // );
+
+  useAutoRefresh(loadDashboardData, 20000);
+
+  const onRefresh = useCallback(() => {
+    loadDashboardData({ isPullRefresh: true });
+  }, [loadDashboardData]);
 
   const renderMarket = ({ item }) => {
     const currentStatus = calculateMarketStatus(
@@ -130,7 +156,7 @@ export default function DashboardScreen({ user }) {
       textStyle = styles.statusTextActive;
       StatusIcon = PlayCircle;
       iconColor = theme.colors.success;
-    } else if (currentStatus === "Opening Soon") {
+    } else if (currentStatus === "Upcoming") {
       badgeStyle = styles.badgeWarning;
       textStyle = styles.statusTextWarning;
       StatusIcon = Clock;
@@ -161,7 +187,7 @@ export default function DashboardScreen({ user }) {
               userId: user.id,
             });
           } else {
-            alert(`${item.name} is currently ${currentStatus.toLowerCase()}.`);
+            Alert.alert(item.name, `This market is currently ${currentStatus.toLowerCase()}.`);
           }
         }}
       >
@@ -230,9 +256,20 @@ export default function DashboardScreen({ user }) {
         </View>
         <Typography weight="700" style={styles.heroAmount}>
           {liveBalance}
-          <Typography style={styles.heroPts}>Pts</Typography>
+          <Typography style={styles.heroPts}> Pts</Typography>
         </Typography>
       </View>
+
+      {fetchError && (
+        <TouchableOpacity
+          style={styles.errorBanner}
+          onPress={() => loadDashboardData({ isPullRefresh: true })}
+        >
+          <Typography style={styles.errorBannerText}>{fetchError}</Typography>
+          <RefreshCw color="#b91c1c" size={16} />
+        </TouchableOpacity>
+      )}
+
       <Typography weight="700" style={styles.sectionTitle}>
         Live Markets
       </Typography>
@@ -271,7 +308,7 @@ export default function DashboardScreen({ user }) {
         </View>
       </View>
 
-      < GaliDesawarEntryCard navigation={navigation} />
+      <GaliDesawarEntryCard navigation={navigation} />
 
       <FlatList
         data={markets}
@@ -315,24 +352,6 @@ const styles = StyleSheet.create({
   menuButton: { marginRight: theme.spacing.m },
   greeting: { fontSize: 13, color: theme.colors.textMuted },
   username: { fontSize: 18, color: theme.colors.textDark },
-  iconButton: {
-    width: 40,
-    height: 40,
-    borderRadius: theme.radius.round,
-    backgroundColor: theme.colors.surface,
-    justifyContent: "center",
-    alignItems: "center",
-    ...theme.shadows.card,
-  },
-  notificationDot: {
-    position: "absolute",
-    top: 10,
-    right: 10,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: theme.colors.danger,
-  },
 
   heroCard: {
     backgroundColor: theme.colors.primary,
@@ -366,6 +385,18 @@ const styles = StyleSheet.create({
   },
   heroPts: { fontSize: 20, color: theme.colors.primaryLight },
 
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#fee2e2",
+    paddingHorizontal: theme.spacing.m,
+    paddingVertical: theme.spacing.s,
+    borderRadius: theme.radius.m,
+    marginBottom: theme.spacing.s,
+  },
+  errorBannerText: { color: "#b91c1c", fontSize: 13, flex: 1, marginRight: 8 },
+
   sectionTitle: {
     fontSize: 18,
     marginVertical: theme.spacing.m,
@@ -389,10 +420,7 @@ const styles = StyleSheet.create({
     borderBottomColor: theme.colors.border,
     paddingBottom: theme.spacing.s,
   },
-  gameTitle: {
-    fontSize: 16,
-    color: theme.colors.textDark,
-  },
+  gameTitle: { fontSize: 16, color: theme.colors.textDark },
   resultText: {
     fontSize: 20,
     color: theme.colors.primary,
@@ -420,17 +448,9 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingTop: 4,
   },
-  timeBlock: {
-    flex: 1,
-  },
-  timeLabel: {
-    fontSize: 12,
-    color: theme.colors.textMuted,
-  },
-  timeValue: {
-    fontSize: 12,
-    color: theme.colors.textDark,
-  },
+  timeBlock: { flex: 1 },
+  timeLabel: { fontSize: 12, color: theme.colors.textMuted },
+  timeValue: { fontSize: 12, color: theme.colors.textDark },
   playAction: {
     paddingHorizontal: theme.spacing.s,
     justifyContent: "center",

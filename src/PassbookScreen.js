@@ -1,68 +1,150 @@
-import React, { useState, useCallback } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, FlatList, ActivityIndicator, Platform } from "react-native";
-import { useFocusEffect } from '@react-navigation/native';
-import { Calendar, Search, Wallet, ChevronLeft, ChevronRight } from "lucide-react-native";
+// PassbookScreen.js
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  FlatList,
+  ActivityIndicator,
+  Platform,
+  RefreshControl,
+} from "react-native";
+import {
+  Calendar,
+  Search,
+  Wallet,
+  ChevronLeft,
+  ChevronRight,
+} from "lucide-react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
-import api from './api'; // Ensure this points to your configured Axios instance
+import api from "./api";
+import useAutoRefresh from "./hooks/useAutoRefresh";
+
+const getThirtyDaysAgo = () => {
+  const d = new Date();
+  d.setDate(d.getDate() - 30);
+  return d;
+};
+
+const formatDisplayDate = (date) => {
+  return `${String(date.getDate()).padStart(2, "0")}-${String(
+    date.getMonth() + 1
+  ).padStart(2, "0")}-${date.getFullYear()}`;
+};
+
+const formatApiDate = (date) => {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(date.getDate()).padStart(2, "0")}`;
+};
+
+const getTransactionDetails = (type) => {
+  const txType = type ? type.toUpperCase() : "UNKNOWN";
+
+  switch (txType) {
+    case "WIN":
+    case "WINNING":
+      return { title: "Winning Amount", isPositive: true };
+    case "BET":
+    case "BID":
+    case "PLAY":
+      return { title: "Bid Placed", isPositive: false };
+    case "ADMIN_CREDIT":
+    case "CREDIT":
+    case "DEPOSIT":
+    case "ADD":
+      return { title: "Funds Added", isPositive: true };
+    case "ADMIN_DEBIT":
+    case "DEBIT":
+    case "WITHDRAW":
+    case "DEDUCT":
+      return { title: "Funds Deducted", isPositive: false };
+    default:
+      return { title: `${txType}`, isPositive: false };
+  }
+};
 
 export default function PassbookScreen() {
-  // Filter States
-  const [startDate, setStartDate] = useState(new Date(new Date().setDate(new Date().getDate() - 30))); // Default to last 30 days
-  const [endDate, setEndDate] = useState(new Date());
+  const [startDate, setStartDate] = useState(getThirtyDaysAgo);
+  const [endDate, setEndDate] = useState(() => new Date());
+  const [appliedRange, setAppliedRange] = useState(() => ({
+    start: getThirtyDaysAgo(),
+    end: new Date(),
+    trigger: 0,
+  }));
+
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
 
-  // Data & UI States
-  // const [allData, setAllData] = useState([]); // Holds all fetched admin txns
-  // const [filteredData, setFilteredData] = useState([]); // Holds data after date filter
   const [passbookData, setPassbookData] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
-  
-  // Pagination States
+  const [isLoading, setIsLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  // const itemsPerPage = 10;
-  // const totalPages = Math.ceil(filteredData.length / itemsPerPage) || 1;
 
-  const formatDate = (date) => {
-    return `${String(date.getDate()).padStart(2, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${date.getFullYear()}`;
-  };
+  const isFetchingRef = useRef(false);
+  const hasLoadedOnceRef = useRef(false);
+  const isFirstFilterEffectRef = useRef(true);
 
-  // Fetch data on mount AND whenever the 'page' changes
-  useFocusEffect(
-    useCallback(() => {
-      fetchPassbook();
-    }, [page])
+  const fetchPassbook = useCallback(
+    async ({ isPullRefresh = false, forceLoader = false } = {}) => {
+      if (isFetchingRef.current && !forceLoader) return;
+      isFetchingRef.current = true;
+
+      if (isPullRefresh) {
+        setRefreshing(true);
+      } else if (forceLoader || !hasLoadedOnceRef.current) {
+        setIsLoading(true);
+      }
+
+      try {
+        const startStr = formatApiDate(appliedRange.start);
+        const endStr = formatApiDate(appliedRange.end);
+
+        const response = await api.get(
+          `/user/passbook?page=${page}&startDate=${startStr}&endDate=${endStr}`
+        );
+
+        setPassbookData(response.data?.data || []);
+        setTotalPages(Math.max(1, response.data?.pagination?.totalPages || 1));
+      } catch (error) {
+        console.log("Error fetching passbook:", error);
+      } finally {
+        hasLoadedOnceRef.current = true;
+        isFetchingRef.current = false;
+        setIsLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [appliedRange, page]
   );
 
-  const fetchPassbook = async () => {
-    setIsLoading(true);
-    try {
-      const startStr = startDate.toISOString().split('T')[0];
-      const endStr = endDate.toISOString().split('T')[0];
+  // Replaces useFocusEffect: refreshes on focus, app resume, and every 20 seconds
+  useAutoRefresh(fetchPassbook, 20000);
 
-      const response = await api.get(`/user/passbook?page=${page}&startDate=${startStr}&endDate=${endStr}`);
-      
-      // I noticed your old code filtered out user bids. If you want a TRUE Universal Passbook, 
-      // you should show everything (Bets, Wins, Deposits). We apply it directly here:
-      setPassbookData(response.data.data);
-      setTotalPages(response.data.pagination.totalPages);
-
-    } catch (error) {
-      console.log('Error fetching passbook:', error);
-    } finally {
-      setIsLoading(false);
+  // Trigger visible loader only when user changes page or taps Filter
+  useEffect(() => {
+    if (isFirstFilterEffectRef.current) {
+      isFirstFilterEffectRef.current = false;
+      return;
     }
-  };
+    fetchPassbook({ forceLoader: true });
+  }, [fetchPassbook]);
+
+  const onRefresh = useCallback(() => {
+    fetchPassbook({ isPullRefresh: true });
+  }, [fetchPassbook]);
 
   const handleManualFilter = () => {
-    // If we are already on page 1, changing the date won't trigger the useEffect, 
-    // so we call fetch manually. Otherwise, resetting to page 1 triggers it automatically.
-    if (page === 1) {
-      fetchPassbook();
-    } else {
-      setPage(1);
-    }
+    setPage(1);
+    setAppliedRange({
+      start: new Date(startDate),
+      end: new Date(endDate),
+      trigger: Date.now(),
+    });
   };
 
   const onChangeStart = (event, selectedDate) => {
@@ -75,86 +157,42 @@ export default function PassbookScreen() {
     if (selectedDate) setEndDate(selectedDate);
   };
 
-  // const getTransactionDetails = (type) => {
-  //   const txType = type ? type.toUpperCase() : '';
-
-  //   switch (txType) {
-  //     case 'WIN':
-  //     case 'WINNING':
-  //       return { title: 'Winning Amount', isPositive: true };
-  //     case 'BET':
-  //     case 'PLAY':
-  //       return { title: 'Bid Placed', isPositive: false };
-  //     case 'ADMIN_CREDIT':
-  //     case 'CREDIT':
-  //     case 'DEPOSIT':
-  //     case 'ADD':
-  //       return { title: 'Funds Added by Admin', isPositive: true };
-  //     case 'ADMIN_DEBIT':
-  //     case 'DEBIT':
-  //     case 'WITHDRAW':
-  //     case 'DEDUCT':
-  //       return { title: 'Funds Deducted by Admin', isPositive: false };
-  //     default:
-  //       // Fallback for any unknown transaction types
-  //       return { title: 'Transaction', isPositive: false }; 
-  //   }
-  // };
-
-  const getTransactionDetails = (type) => {
-    // If type is null or undefined, label it 'UNKNOWN'
-    const txType = type ? type.toUpperCase() : 'UNKNOWN';
-
-    switch (txType) {
-      case 'WIN':
-      case 'WINNING':
-        return { title: 'Winning Amount', isPositive: true };
-      case 'BET':
-      case 'BID':  // <-- I added 'BID' here just in case!
-      case 'PLAY':
-        return { title: 'Bid Placed', isPositive: false };
-      case 'ADMIN_CREDIT':
-      case 'CREDIT':
-      case 'DEPOSIT':
-      case 'ADD':
-        return { title: 'Funds Added', isPositive: true };
-      case 'ADMIN_DEBIT':
-      case 'DEBIT':
-      case 'WITHDRAW':
-      case 'DEDUCT':
-        return { title: 'Funds Deducted', isPositive: false };
-      default:
-        // FIX: Instead of just saying "Transaction", this will now print exactly 
-        // what word your database is sending (e.g., "Unknown: WITHDRAW_REQ")
-        return { title: `${txType}`, isPositive: false }; 
-    }
-  };
-
   const renderTransactionCard = ({ item }) => {
-    // 1. Get the exact title and +/- sign from our new helper
     const { title, isPositive } = getTransactionDetails(item.type);
-    
-    // Convert PostgreSQL timestamp to a readable format
+
     const txDateObj = new Date(item.created_at);
-    const displayDate = txDateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-    const displayTime = txDateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const displayDate = txDateObj.toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+    const displayTime = txDateObj.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
 
     return (
       <View style={styles.dataCard}>
         <View style={styles.cardHeader}>
-          {/* 2. Use the dynamic title here */}
           <Text style={styles.titleText}>{title}</Text>
-          <Text style={styles.dateText}>{displayDate} {displayTime}</Text>
+          <Text style={styles.dateText}>
+            {displayDate} {displayTime}
+          </Text>
         </View>
         <View style={styles.cardBody}>
           <Text style={styles.detailLabel}>
             Txn ID: <Text style={styles.detailValue}>#{item.id}</Text>
           </Text>
 
-          {/* 3. The colors and signs will now correctly match the transaction type */}
-          <View style={isPositive ? styles.amountBadgeGreen : styles.amountBadgeRed}>
-            <Text style={isPositive ? styles.amountTextGreen : styles.amountTextRed}>
-              {isPositive ? "+" : "-"}{item.amount} Pts
+          <View
+            style={isPositive ? styles.amountBadgeGreen : styles.amountBadgeRed}
+          >
+            <Text
+              style={isPositive ? styles.amountTextGreen : styles.amountTextRed}
+            >
+              {isPositive ? "+" : "-"}
+              {item.amount} Pts
             </Text>
           </View>
         </View>
@@ -168,7 +206,9 @@ export default function PassbookScreen() {
         <Wallet color="#ccc" size={48} />
       </View>
       <Text style={styles.emptyTitle}>No Transactions</Text>
-      <Text style={styles.emptySub}>No admin deposits or withdrawals found for this date range.</Text>
+      <Text style={styles.emptySub}>
+        No transactions found for this date range.
+      </Text>
     </View>
   );
 
@@ -179,20 +219,31 @@ export default function PassbookScreen() {
         <View style={styles.dateRow}>
           <View style={styles.dateInputContainer}>
             <Text style={styles.label}>Start Date</Text>
-            <TouchableOpacity style={styles.inputBox} onPress={() => setShowStartPicker(true)}>
+            <TouchableOpacity
+              style={styles.inputBox}
+              onPress={() => setShowStartPicker(true)}
+            >
               <Calendar color="#888" size={18} style={styles.icon} />
-              <Text style={styles.inputText}>{formatDate(startDate)}</Text>
+              <Text style={styles.inputText}>
+                {formatDisplayDate(startDate)}
+              </Text>
             </TouchableOpacity>
           </View>
           <View style={styles.dateInputContainer}>
             <Text style={styles.label}>End Date</Text>
-            <TouchableOpacity style={styles.inputBox} onPress={() => setShowEndPicker(true)}>
+            <TouchableOpacity
+              style={styles.inputBox}
+              onPress={() => setShowEndPicker(true)}
+            >
               <Calendar color="#888" size={18} style={styles.icon} />
-              <Text style={styles.inputText}>{formatDate(endDate)}</Text>
+              <Text style={styles.inputText}>{formatDisplayDate(endDate)}</Text>
             </TouchableOpacity>
           </View>
         </View>
-        <TouchableOpacity style={styles.searchButton} onPress={handleManualFilter}>
+        <TouchableOpacity
+          style={styles.searchButton}
+          onPress={handleManualFilter}
+        >
           <Search color="#fff" size={18} style={{ marginRight: 8 }} />
           <Text style={styles.searchButtonText}>Filter</Text>
         </TouchableOpacity>
@@ -200,24 +251,50 @@ export default function PassbookScreen() {
 
       {/* DATE PICKERS */}
       {showStartPicker && (
-        <DateTimePicker value={startDate} mode="date" display="default" onChange={onChangeStart} maximumDate={new Date()} />
+        <DateTimePicker
+          value={startDate}
+          mode="date"
+          display="default"
+          onChange={onChangeStart}
+          maximumDate={new Date()}
+        />
       )}
       {showEndPicker && (
-        <DateTimePicker value={endDate} mode="date" display="default" onChange={onChangeEnd} maximumDate={new Date()} />
+        <DateTimePicker
+          value={endDate}
+          mode="date"
+          display="default"
+          onChange={onChangeEnd}
+          maximumDate={new Date()}
+        />
       )}
 
       {/* LIST SECTION */}
       <View style={styles.listContainer}>
         {isLoading ? (
-          <ActivityIndicator size="large" color="#6a0dad" style={{ marginTop: 50 }} />
+          <ActivityIndicator
+            size="large"
+            color="#6a0dad"
+            style={{ marginTop: 50 }}
+          />
         ) : (
           <FlatList
             data={passbookData}
             keyExtractor={(item) => item.id.toString()}
             renderItem={renderTransactionCard}
             ListEmptyComponent={renderEmptyState}
-            contentContainerStyle={passbookData.length === 0 ? { flex: 1 } : { paddingBottom: 20 }}
+            contentContainerStyle={
+              passbookData.length === 0 ? { flex: 1 } : { paddingBottom: 20 }
+            }
             showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                colors={["#6a0dad"]}
+                tintColor="#6a0dad"
+              />
+            }
           />
         )}
       </View>
@@ -225,32 +302,49 @@ export default function PassbookScreen() {
       {/* PAGINATION SECTION */}
       {passbookData.length > 0 && (
         <View style={styles.paginationContainer}>
-          <TouchableOpacity 
-            style={[styles.pageButton, page === 1 && styles.pageButtonDisabled]} 
+          <TouchableOpacity
+            style={[styles.pageButton, page === 1 && styles.pageButtonDisabled]}
             disabled={page === 1}
-            onPress={() => setPage(page - 1)}
+            onPress={() => setPage((p) => Math.max(1, p - 1))}
           >
             <ChevronLeft color={page === 1 ? "#aaa" : "#6a0dad"} size={20} />
-            <Text style={[styles.pageText, page === 1 && styles.pageTextDisabled]}>Prev</Text>
+            <Text
+              style={[styles.pageText, page === 1 && styles.pageTextDisabled]}
+            >
+              Prev
+            </Text>
           </TouchableOpacity>
-          
-          <Text style={styles.pageIndicator}>{page} / {totalPages}</Text>
-          
-          <TouchableOpacity 
-            style={[styles.pageButton, page === totalPages && styles.pageButtonDisabled]} 
-            disabled={page === totalPages}
-            onPress={() => setPage(page + 1)}
+
+          <Text style={styles.pageIndicator}>
+            {page} / {totalPages}
+          </Text>
+
+          <TouchableOpacity
+            style={[
+              styles.pageButton,
+              page >= totalPages && styles.pageButtonDisabled,
+            ]}
+            disabled={page >= totalPages}
+            onPress={() => setPage((p) => Math.min(totalPages, p + 1))}
           >
-            <Text style={[styles.pageText, page === totalPages && styles.pageTextDisabled]}>Next</Text>
-            <ChevronRight color={page === totalPages ? "#aaa" : "#6a0dad"} size={20} />
+            <Text
+              style={[
+                styles.pageText,
+                page >= totalPages && styles.pageTextDisabled,
+              ]}
+            >
+              Next
+            </Text>
+            <ChevronRight
+              color={page >= totalPages ? "#aaa" : "#6a0dad"}
+              size={20}
+            />
           </TouchableOpacity>
         </View>
       )}
     </View>
   );
 }
-
-// ... Keep your exact StyleSheet here (I did not alter a single style so your design remains untouched) ...
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#f4f5f8" },
@@ -299,7 +393,6 @@ const styles = StyleSheet.create({
 
   listContainer: { flex: 1, paddingHorizontal: 15 },
 
-  // Custom Data Card Styles
   dataCard: {
     backgroundColor: "#fff",
     padding: 15,
@@ -330,7 +423,6 @@ const styles = StyleSheet.create({
   detailLabel: { fontSize: 13, color: "#666", marginBottom: 4 },
   detailValue: { fontWeight: "600", color: "#333" },
 
-  // Badges
   amountBadgeRed: {
     backgroundColor: "#fdf2f2",
     paddingHorizontal: 12,

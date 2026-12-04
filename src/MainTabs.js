@@ -1,6 +1,6 @@
 // src/MainTabs.js
-import React from "react";
-import { View, Text, Linking, StyleSheet } from "react-native";
+import React, { useCallback, useEffect, useRef } from "react";
+import { Linking, Alert, StyleSheet } from "react-native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import {
   ActivitySquare,
@@ -13,32 +13,126 @@ import {
 import DashboardScreen from "./DashboardScreen";
 import MyBidsScreen from "./MyBidsScreen";
 import PassbookScreen from "./PassbookScreen";
-import FundsScreen from './FundsScreen';
-import api from './api';
-
+import FundsScreen from "./FundsScreen";
+import api from "./api";
 
 const Tab = createBottomTabNavigator();
-const DummySupportScreen = () => null; // Never actually renders because we intercept the click
+const DummySupportScreen = () => null;
 
 export default function MainTabs({ user, onLogout }) {
-  // WhatsApp Redirect Function
-  const openWhatsApp = async () => {
-    const response = await api.get('/admin/settings'); 
+  const supportNumberRef = useRef(null);
+  const isOpeningSupportRef = useRef(false);
 
-    // Replace with your client's actual WhatsApp business number
-    const phoneNumber = response.data.whatsapp_number;
-    const message = "Hello Support, I need help with MegaPlay.";
-    Linking.openURL(
-      `whatsapp://send?phone=${phoneNumber}&text=${message}`,
-    ).catch(() => alert("Make sure WhatsApp is installed on your device."));
-  };
+  // Prefetch WhatsApp support number once so the Support tab opens immediately
+  useEffect(() => {
+    api
+      .get("/admin/settings")
+      .then((res) => {
+        const data = Array.isArray(res.data) ? res.data[0] : res.data;
+        if (data?.whatsapp_number) {
+          supportNumberRef.current = data.whatsapp_number;
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // const openWhatsApp = useCallback(async () => {
+  //   if (isOpeningSupportRef.current) return;
+  //   isOpeningSupportRef.current = true;
+
+  //   try {
+  //     let rawNumber = supportNumberRef.current;
+
+  //     if (!rawNumber) {
+  //       const response = await api.get("/admin/settings");
+  //       const data = Array.isArray(response.data)
+  //         ? response.data[0]
+  //         : response.data;
+  //       rawNumber = data?.whatsapp_number || "";
+  //       if (rawNumber) supportNumberRef.current = rawNumber;
+  //     }
+
+  //     const cleanPhone = rawNumber.replace(/[^0-9]/g, "");
+  //     if (!cleanPhone) {
+  //       Alert.alert("Unavailable", "Support number is not configured yet.");
+  //       return;
+  //     }
+
+  //     const message = encodeURIComponent(
+  //       "Hello Support, I need help with MegaPlay."
+  //     );
+  //     const url = `https://wa.me/${cleanPhone}?text=${message}`;
+
+  //     await Linking.openURL(url);
+  //   } catch (error) {
+  //     console.error("WhatsApp support error:", error);
+  //     Alert.alert(
+  //       "Error",
+  //       "Could not open WhatsApp. Make sure WhatsApp is installed on your device."
+  //     );
+  //   } finally {
+  //     isOpeningSupportRef.current = false;
+  //   }
+  // }, []);
+
+  const openWhatsApp = useCallback(async () => {
+  if (isOpeningSupportRef.current) return;
+  isOpeningSupportRef.current = true;
+
+  try {
+    let rawNumber = supportNumberRef.current || "";
+    try {
+      const response = await api.get("/admin/settings");
+      const data = Array.isArray(response.data) ? response.data[0] : response.data;
+      if (data?.whatsapp_number) {
+        rawNumber = data.whatsapp_number;
+        supportNumberRef.current = rawNumber;
+      }
+    } catch {
+      // Fall back to last known number if offline
+    }
+
+    const cleanPhone = rawNumber.replace(/[^0-9]/g, "");
+    if (!cleanPhone) {
+      Alert.alert("Unavailable", "Support number is not configured yet.");
+      return;
+    }
+
+    const message = encodeURIComponent("Hello Support, I need help with MegaPlay.");
+    await Linking.openURL(`https://wa.me/${cleanPhone}?text=${message}`);
+  } catch (error) {
+    Alert.alert("Error", "Could not open WhatsApp. Make sure WhatsApp is installed.");
+  } finally {
+    isOpeningSupportRef.current = false;
+  }
+}, []);
+
+  const renderMyBids = useCallback(
+    (props) => <MyBidsScreen {...props} user={user} />,
+    [user]
+  );
+
+  const renderPassbook = useCallback(
+    (props) => <PassbookScreen {...props} user={user} />,
+    [user]
+  );
+
+  const renderDashboard = useCallback(
+    (props) => <DashboardScreen {...props} user={user} onLogout={onLogout} />,
+    [user, onLogout]
+  );
+
+  const renderFunds = useCallback(
+    (props) => <FundsScreen {...props} user={user} />,
+    [user]
+  );
 
   return (
     <Tab.Navigator
       initialRouteName="Home"
       screenOptions={{
-        headerShown: false, // We have our own header in Dashboard
-        tabBarActiveTintColor: "#6a0dad", // The purple color from your image
+        headerShown: false,
+        tabBarActiveTintColor: "#6a0dad",
         tabBarInactiveTintColor: "#6c757d",
         tabBarStyle: {
           backgroundColor: "#ffffff",
@@ -46,8 +140,8 @@ export default function MainTabs({ user, onLogout }) {
           paddingBottom: 10,
           paddingTop: 10,
           borderTopWidth: 0,
-          elevation: 10, // Shadow for Android
-          shadowColor: "#000", // Shadow for iOS
+          elevation: 10,
+          shadowColor: "#000",
           shadowOpacity: 0.1,
           shadowRadius: 10,
         },
@@ -59,9 +153,9 @@ export default function MainTabs({ user, onLogout }) {
     >
       <Tab.Screen
         name="My Bids"
-        children={() => <MyBidsScreen user={user} />}
+        children={renderMyBids}
         options={{
-          headerShown: true, // Show header if you want a title at the top
+          headerShown: true,
           title: "My Bids",
           tabBarIcon: ({ color }) => <BookText color={color} size={24} />,
         }}
@@ -69,7 +163,7 @@ export default function MainTabs({ user, onLogout }) {
 
       <Tab.Screen
         name="Passbook"
-        children={() => <PassbookScreen user={user} />}
+        children={renderPassbook}
         options={{
           headerShown: true,
           title: "Passbook",
@@ -79,8 +173,7 @@ export default function MainTabs({ user, onLogout }) {
 
       <Tab.Screen
         name="Home"
-        // We pass the user data to Dashboard via children instead of component
-        children={() => <DashboardScreen user={user} onLogout={onLogout} />}
+        children={renderDashboard}
         options={{
           tabBarIcon: ({ color }) => <Home color={color} size={28} />,
         }}
@@ -88,10 +181,10 @@ export default function MainTabs({ user, onLogout }) {
 
       <Tab.Screen
         name="Funds"
-        children={(props) => <FundsScreen {...props} user={user} />}
+        children={renderFunds}
         options={{
           headerShown: true,
-          title: 'Manage Funds',
+          title: "Manage Funds",
           tabBarIcon: ({ color }) => (
             <CircleDollarSign color={color} size={24} />
           ),
@@ -102,14 +195,12 @@ export default function MainTabs({ user, onLogout }) {
         name="Support"
         component={DummySupportScreen}
         options={{
-          tabBarIcon: () => <MessageCircle color="#25D366" size={28} />, // WhatsApp Green
+          tabBarIcon: () => <MessageCircle color="#25D366" size={28} />,
           tabBarLabel: "Support",
         }}
         listeners={{
           tabPress: (e) => {
-            // Prevent default action (navigating to a screen)
             e.preventDefault();
-            // Open WhatsApp instead
             openWhatsApp();
           },
         }}

@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+// MyBidsScreen.js
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -7,6 +8,7 @@ import {
   FlatList,
   ActivityIndicator,
   Platform,
+  RefreshControl,
 } from "react-native";
 import {
   Calendar,
@@ -17,20 +19,117 @@ import {
 } from "lucide-react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import api from "./api";
+import useAutoRefresh from "./hooks/useAutoRefresh";
+
+const formatDisplayDate = (date) => {
+  return `${String(date.getDate()).padStart(2, "0")}-${String(
+    date.getMonth() + 1
+  ).padStart(2, "0")}-${date.getFullYear()}`;
+};
+
+// Uses local device date (IST) instead of UTC toISOString()
+const formatApiDate = (date) => {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(date.getDate()).padStart(2, "0")}`;
+};
 
 export default function MyBidsScreen() {
-  const [startDate, setStartDate] = useState(new Date());
-  const [endDate, setEndDate] = useState(new Date());
+  const [startDate, setStartDate] = useState(() => new Date());
+  const [endDate, setEndDate] = useState(() => new Date());
+  const [appliedRange, setAppliedRange] = useState(() => ({
+    start: new Date(),
+    end: new Date(),
+    trigger: 0,
+  }));
+
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
 
   const [bidsData, setBidsData] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [page, setPage] = useState(1);
-  // const totalPages = 1;
+  const [totalPages, setTotalPages] = useState(1);
 
-  const formatDate = (date) => {
-    return `${String(date.getDate()).padStart(2, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${date.getFullYear()}`;
+  const isFetchingRef = useRef(false);
+  const hasLoadedOnceRef = useRef(false);
+  const isFirstFilterEffectRef = useRef(true);
+
+  const fetchBids = useCallback(
+    async ({ isPullRefresh = false, forceLoader = false } = {}) => {
+      if (isFetchingRef.current && !forceLoader) return;
+      isFetchingRef.current = true;
+
+      if (isPullRefresh) {
+        setRefreshing(true);
+      } else if (forceLoader || !hasLoadedOnceRef.current) {
+        setIsLoading(true);
+      }
+
+      try {
+        const start = formatApiDate(appliedRange.start);
+        const end = formatApiDate(appliedRange.end);
+
+        const response = await api.get(
+          `/bids/my-bids?startDate=${start}&endDate=${end}&page=${page}`
+        );
+
+        const rawBids = response.data?.bids || [];
+        const formattedBids = rawBids.map((bid, index) => ({
+          id: bid.id ? String(bid.id) : `${bid.placed_at}-${index}`,
+          gameName: bid.market_name,
+          date: new Date(bid.placed_at).toLocaleString("en-IN", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          bidType: (bid.game_type || "").replace(/_/g, " "),
+          number: bid.bid_number,
+          points: bid.amount,
+          status: bid.status,
+        }));
+
+        setBidsData(formattedBids);
+        setTotalPages(Math.max(1, response.data?.totalPages || 1));
+      } catch (error) {
+        console.error("Error fetching bids:", error);
+      } finally {
+        hasLoadedOnceRef.current = true;
+        isFetchingRef.current = false;
+        setIsLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [appliedRange, page]
+  );
+
+  // Silent auto-refresh on screen focus, app resume, and every 20 seconds
+  useAutoRefresh(fetchBids, 20000);
+
+  // Trigger visible loader only when user changes page or clicks Filter
+  useEffect(() => {
+    if (isFirstFilterEffectRef.current) {
+      isFirstFilterEffectRef.current = false;
+      return;
+    }
+    fetchBids({ forceLoader: true });
+  }, [fetchBids]);
+
+  const onRefresh = useCallback(() => {
+    fetchBids({ isPullRefresh: true });
+  }, [fetchBids]);
+
+  const handleFilterPress = () => {
+    setPage(1);
+    setAppliedRange({
+      start: new Date(startDate),
+      end: new Date(endDate),
+      trigger: Date.now(),
+    });
   };
 
   const onChangeStart = (event, selectedDate) => {
@@ -41,50 +140,6 @@ export default function MyBidsScreen() {
   const onChangeEnd = (event, selectedDate) => {
     setShowEndPicker(Platform.OS === "ios");
     if (selectedDate) setEndDate(selectedDate);
-  };
-
-  const [totalPages, setTotalPages] = useState(1);
-
-  // Add a useEffect so it fetches bids automatically when the screen loads or page changes
-  React.useEffect(() => {
-    fetchBids();
-  }, [page]); // Re-runs if the user clicks Prev/Next
-
-  const fetchBids = async () => {
-    setIsLoading(true);
-    try {
-      // Format dates to YYYY-MM-DD for PostgreSQL
-      const start = startDate.toISOString().split("T")[0];
-      const end = endDate.toISOString().split("T")[0];
-
-      // Call the backend with dates and pagination
-      const response = await api.get(
-        `/bids/my-bids?startDate=${start}&endDate=${end}&page=${page}`,
-      );
-
-      // Map the database column names to match your frontend UI props perfectly
-      const formattedBids = response.data.bids.map((bid) => ({
-        gameName: bid.market_name,
-        date: new Date(bid.placed_at).toLocaleString("en-GB", {
-          day: "2-digit",
-          month: "short",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-        bidType: (bid.game_type || "").replace("_", " "),
-        number: bid.bid_number,
-        points: bid.amount,
-        status: bid.status, // You can use this later to switch between amountBadgeRed and amountBadgeGreen!
-      }));
-
-      setBidsData(formattedBids);
-      setTotalPages(response.data.totalPages || 1);
-    } catch (error) {
-      console.error("Error fetching bids:", error);
-    } finally {
-      setIsLoading(false);
-    }
   };
 
   const renderBidCard = ({ item }) => (
@@ -102,8 +157,23 @@ export default function MyBidsScreen() {
             Number: <Text style={styles.detailValue}>{item.number}</Text>
           </Text>
         </View>
-        <View style={styles.amountBadgeRed}>
-          <Text style={styles.amountTextRed}>-{item.points} Pts</Text>
+        <View
+          style={
+            item.status === "WIN"
+              ? styles.amountBadgeGreen
+              : styles.amountBadgeRed
+          }
+        >
+          <Text
+            style={
+              item.status === "WIN"
+                ? styles.amountTextGreen
+                : styles.amountTextRed
+            }
+          >
+            {item.status === "WIN" ? "WIN • " : "-"}
+            {item.points} Pts
+          </Text>
         </View>
       </View>
     </View>
@@ -133,7 +203,9 @@ export default function MyBidsScreen() {
               onPress={() => setShowStartPicker(true)}
             >
               <Calendar color="#888" size={18} style={styles.icon} />
-              <Text style={styles.inputText}>{formatDate(startDate)}</Text>
+              <Text style={styles.inputText}>
+                {formatDisplayDate(startDate)}
+              </Text>
             </TouchableOpacity>
           </View>
           <View style={styles.dateInputContainer}>
@@ -143,16 +215,13 @@ export default function MyBidsScreen() {
               onPress={() => setShowEndPicker(true)}
             >
               <Calendar color="#888" size={18} style={styles.icon} />
-              <Text style={styles.inputText}>{formatDate(endDate)}</Text>
+              <Text style={styles.inputText}>{formatDisplayDate(endDate)}</Text>
             </TouchableOpacity>
           </View>
         </View>
         <TouchableOpacity
           style={styles.searchButton}
-          onPress={() => {
-            setPage(1);
-            fetchBids();
-          }}
+          onPress={handleFilterPress}
         >
           <Search color="#fff" size={18} style={{ marginRight: 8 }} />
           <Text style={styles.searchButtonText}>Filter</Text>
@@ -190,11 +259,20 @@ export default function MyBidsScreen() {
         ) : (
           <FlatList
             data={bidsData}
-            keyExtractor={(item, index) => index.toString()}
+            keyExtractor={(item) => item.id}
             renderItem={renderBidCard}
             ListEmptyComponent={renderEmptyState}
             contentContainerStyle={
               bidsData.length === 0 ? { flex: 1 } : { paddingBottom: 20 }
+            }
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                colors={["#6a0dad"]}
+                tintColor="#6a0dad"
+              />
             }
           />
         )}
@@ -205,7 +283,7 @@ export default function MyBidsScreen() {
         <TouchableOpacity
           style={[styles.pageButton, page === 1 && styles.pageButtonDisabled]}
           disabled={page === 1}
-          onPress={() => setPage(page - 1)}
+          onPress={() => setPage((p) => Math.max(1, p - 1))}
         >
           <ChevronLeft color={page === 1 ? "#aaa" : "#6a0dad"} size={20} />
           <Text
@@ -220,21 +298,21 @@ export default function MyBidsScreen() {
         <TouchableOpacity
           style={[
             styles.pageButton,
-            page === totalPages && styles.pageButtonDisabled,
+            page >= totalPages && styles.pageButtonDisabled,
           ]}
-          disabled={page === totalPages}
-          onPress={() => setPage(page + 1)}
+          disabled={page >= totalPages}
+          onPress={() => setPage((p) => Math.min(totalPages, p + 1))}
         >
           <Text
             style={[
               styles.pageText,
-              page === totalPages && styles.pageTextDisabled,
+              page >= totalPages && styles.pageTextDisabled,
             ]}
           >
             Next
           </Text>
           <ChevronRight
-            color={page === totalPages ? "#aaa" : "#6a0dad"}
+            color={page >= totalPages ? "#aaa" : "#6a0dad"}
             size={20}
           />
         </TouchableOpacity>
@@ -290,7 +368,6 @@ const styles = StyleSheet.create({
 
   listContainer: { flex: 1, paddingHorizontal: 15 },
 
-  // Custom Data Card Styles
   dataCard: {
     backgroundColor: "#fff",
     padding: 15,
@@ -321,7 +398,6 @@ const styles = StyleSheet.create({
   detailLabel: { fontSize: 13, color: "#666", marginBottom: 4 },
   detailValue: { fontWeight: "600", color: "#333" },
 
-  // Badges
   amountBadgeRed: {
     backgroundColor: "#fdf2f2",
     paddingHorizontal: 12,

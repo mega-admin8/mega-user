@@ -23,26 +23,56 @@ const QUICK_AMOUNTS = ["300", "500", "2000", "10000", "50000", "100000"];
 
 export default function AddFundsScreen({ navigation }) {
   const [walletBalance, setWalletBalance] = useState("...");
+  const [minAmount, setMinAmount] = useState(100);
   const [amount, setAmount] = useState("");
   const [utrNumber, setUtrNumber] = useState("");
   const [amountError, setAmountError] = useState("");
   const [utrError, setUtrError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const fetchLiveBalance = async () => {
-    try {
-      const response = await api.get("/auth/me");
-      setWalletBalance(response.data.wallet_balance);
-    } catch (err) {
-      setWalletBalance("Error");
-    }
-  };
+  // const fetchLiveBalance = async () => {
+  //   try {
+  //     const response = await api.get("/auth/me");
+  //     setWalletBalance(response.data.wallet_balance);
+  //   } catch (err) {
+  //     setWalletBalance("Error");
+  //   }
+  // };
 
-  useFocusEffect(
-    useCallback(() => {
-      fetchLiveBalance();
-    }, []),
-  );
+  // useFocusEffect(
+  //   useCallback(() => {
+  //     fetchLiveBalance();
+  //   }, []),
+  // );
+
+  const fetchScreenData = async () => {
+  const [balanceRes, settingsRes] = await Promise.allSettled([
+    api.get("/auth/me"),
+    api.get("/admin/settings"),
+  ]);
+
+  if (balanceRes.status === "fulfilled") {
+    setWalletBalance(balanceRes.value.data.wallet_balance);
+  } else {
+    setWalletBalance("Error");
+  }
+
+  if (settingsRes.status === "fulfilled") {
+    const data = Array.isArray(settingsRes.value.data)
+      ? settingsRes.value.data[0]
+      : settingsRes.value.data;
+
+    if (data?.min_amount !== undefined && data?.min_amount !== null) {
+      setMinAmount(Number(data.min_amount));
+    }
+  }
+};
+
+useFocusEffect(
+  useCallback(() => {
+    fetchScreenData();
+  }, [])
+);
 
   const handleAmountChange = (val) => {
     const cleanVal = val.replace(/[^0-9]/g, "");
@@ -67,8 +97,8 @@ export default function AddFundsScreen({ navigation }) {
     if (!amount) {
       setAmountError("Please enter amount");
       hasError = true;
-    } else if (parseInt(amount, 10) < 100) {
-      setAmountError("Minimum deposit amount is ₹ 100");
+    } else if (parseInt(amount, 10) < minAmount) {
+      setAmountError(`Minimum deposit amount is ₹ ${minAmount}`);
       hasError = true;
     }
 
@@ -275,7 +305,7 @@ const styles = StyleSheet.create({
     paddingVertical: 0, // Fixes Android vertical text cutoffs & touch registration bugs
   },
   errorText: { color: "#EF4444", fontSize: 12, marginTop: 5, marginLeft: 4 },
-  quickAmountGrid: { width: "100%", flexDirection: "row", flexWrap: "wrap", justifyContext: "space-between", marginBottom: 20 },
+  quickAmountGrid: { width: "100%", flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", marginBottom: 20 },
   quickAmountBtn: {
     width: "31%",
     backgroundColor: "#fff",
