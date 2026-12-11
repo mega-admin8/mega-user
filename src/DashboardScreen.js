@@ -10,6 +10,7 @@ import {
   RefreshControl,
   Alert,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
   Menu,
   Wallet,
@@ -18,7 +19,7 @@ import {
   Lock,
   RefreshCw,
 } from "lucide-react-native";
-import { useNavigation, useFocusEffect } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import api from "./api";
 import { theme } from "./theme";
 import Typography from "./components/Typography";
@@ -29,35 +30,43 @@ const calculateMarketStatus = (openTimeStr, closeTimeStr, isActive) => {
   if (isActive === false) return "Paused";
   if (!openTimeStr || !closeTimeStr) return "Closed";
 
-  const now = new Date();
-  const currentTime = now.getHours() * 60 + now.getMinutes();
-
   const parseToMinutes = (timeStr) => {
     const [hours, minutes] = timeStr.split(":").map(Number);
+    if (Number.isNaN(hours) || Number.isNaN(minutes)) return null;
     return hours * 60 + minutes;
   };
 
   const openMins = parseToMinutes(openTimeStr);
   const closeMins = parseToMinutes(closeTimeStr);
 
+  if (openMins === null || closeMins === null || openMins === closeMins) {
+    return "Closed";
+  }
+
+  const now = new Date();
+  const currentTime = now.getHours() * 60 + now.getMinutes();
+
   if (closeMins < openMins) {
     if (currentTime >= openMins || currentTime <= closeMins) return "Open";
     return "Closed";
-  } else {
-    if (currentTime >= openMins && currentTime <= closeMins) return "Open";
-    if (currentTime < openMins) return "Upcoming";
-    return "Closed";
   }
+
+  if (currentTime >= openMins && currentTime <= closeMins) return "Open";
+  if (currentTime < openMins) return "Upcoming";
+  return "Closed";
 };
 
 const formatTo12Hour = (timeStr) => {
-  if (!timeStr) return null;
-  const [hourStr, minuteStr] = timeStr.split(":");
+  if (!timeStr) return "--:--";
+  const [hourStr, minuteStr = "00"] = timeStr.split(":");
   let hours = parseInt(hourStr, 10);
+  const minutes = parseInt(minuteStr, 10);
+
+  if (Number.isNaN(hours) || Number.isNaN(minutes)) return "--:--";
+
   const ampm = hours >= 12 ? "PM" : "AM";
   hours = hours % 12 || 12;
-  const formattedHours = hours < 10 ? `0${hours}` : hours;
-  return `${formattedHours}:${minuteStr} ${ampm}`;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")} ${ampm}`;
 };
 
 export default function DashboardScreen({ user }) {
@@ -121,13 +130,6 @@ export default function DashboardScreen({ user }) {
     }
   }, []);
 
-  // Automatically refresh BOTH markets & balance whenever user navigates back here
-  // useFocusEffect(
-  //   useCallback(() => {
-  //     loadDashboardData();
-  //   }, [loadDashboardData])
-  // );
-
   useAutoRefresh(loadDashboardData, 20000);
 
   const onRefresh = useCallback(() => {
@@ -163,15 +165,11 @@ export default function DashboardScreen({ user }) {
       iconColor = "#d97706";
     }
 
-    const formattedOpenResultTime = item.open_result_time
-      ? formatTo12Hour(item.open_result_time)
-      : item.open_time
+    const formattedOpenTime = item.open_time
       ? formatTo12Hour(item.open_time)
       : "--:--";
 
-    const formattedCloseResultTime = item.close_result_time
-      ? formatTo12Hour(item.close_result_time)
-      : item.close_time
+    const formattedCloseTime = item.close_time
       ? formatTo12Hour(item.close_time)
       : "--:--";
 
@@ -184,10 +182,13 @@ export default function DashboardScreen({ user }) {
             navigation.navigate("MarketGame", {
               marketName: item.name,
               marketId: item.id,
-              userId: user.id,
+              userId: user?.id,
             });
           } else {
-            Alert.alert(item.name, `This market is currently ${currentStatus.toLowerCase()}.`);
+            Alert.alert(
+              item.name,
+              `This market is currently ${currentStatus.toLowerCase()}.`
+            );
           }
         }}
       >
@@ -213,7 +214,7 @@ export default function DashboardScreen({ user }) {
             <Typography style={styles.timeLabel}>
               Open:{" "}
               <Typography weight="600" style={styles.timeValue}>
-                {formattedOpenResultTime}
+                {formattedOpenTime}
               </Typography>
             </Typography>
           </View>
@@ -226,7 +227,7 @@ export default function DashboardScreen({ user }) {
             <Typography style={styles.timeLabel}>
               Close:{" "}
               <Typography weight="600" style={styles.timeValue}>
-                {formattedCloseResultTime}
+                {formattedCloseTime}
               </Typography>
             </Typography>
           </View>
@@ -278,14 +279,14 @@ export default function DashboardScreen({ user }) {
 
   if (loading) {
     return (
-      <View style={styles.centered}>
+      <SafeAreaView style={styles.centered} edges={["top", "left", "right"]}>
         <ActivityIndicator size="large" color={theme.colors.primary} />
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
       <StatusBar
         barStyle="dark-content"
         backgroundColor={theme.colors.background}
@@ -326,7 +327,7 @@ export default function DashboardScreen({ user }) {
           />
         }
       />
-    </View>
+    </SafeAreaView>
   );
 }
 

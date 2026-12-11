@@ -2,7 +2,7 @@ import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // REPLACE THIS WITH YOUR COMPUTER'S ACTUAL IP ADDRESS
-// const BASE_URL = 'http://192.168.1.3:5000/api';  
+// const BASE_URL = 'http://192.168.1.104:5000/api';  
 // const BASE_URL = 'http://10.10.51.45:5000/api'; 
 const BASE_URL = 'https://mega-admin-backend.onrender.com/api'; 
 

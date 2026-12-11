@@ -30,21 +30,6 @@ export default function AddFundsScreen({ navigation }) {
   const [utrError, setUtrError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // const fetchLiveBalance = async () => {
-  //   try {
-  //     const response = await api.get("/auth/me");
-  //     setWalletBalance(response.data.wallet_balance);
-  //   } catch (err) {
-  //     setWalletBalance("Error");
-  //   }
-  // };
-
-  // useFocusEffect(
-  //   useCallback(() => {
-  //     fetchLiveBalance();
-  //   }, []),
-  // );
-
   const fetchScreenData = async () => {
   const [balanceRes, settingsRes] = await Promise.allSettled([
     api.get("/auth/me"),
@@ -119,12 +104,12 @@ useFocusEffect(
       Alert.alert("Success", response.data?.message || "Fund request submitted!");
       setAmount("");
       setUtrNumber("");
-      await fetchLiveBalance();
+      await fetchScreenData();
     } catch (err) {
-      console.error("Deposit submission failed:", err);
+      console.error("Deposit submission failed:", err.response?.status, err.response?.data);
       Alert.alert(
         "Submission Error",
-        err.response?.data?.error || "Failed to submit request."
+        err.response?.data?.error || err.response?.data?.message || "Failed to submit request."
       );
     } finally {
       setIsSubmitting(false);
